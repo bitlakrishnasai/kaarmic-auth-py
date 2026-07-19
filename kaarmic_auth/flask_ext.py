@@ -22,6 +22,8 @@ from .models import AuthenticationContext
 class KaarmicAuth:
     """
     Flask extension for Kaarmic.Auth.
+    Supports both Authorization Bearer headers and access_token cookies out of the box (both default to True).
+    Set allow_header=False to disable header check, or allow_cookies=False to disable cookie check.
     """
 
     def __init__(
@@ -30,12 +32,16 @@ class KaarmicAuth:
         validation_service: Optional[ITokenValidationService] = None,
         login_service: Optional[ILoginService] = None,
         login_url: str = "/login",
+        allow_header: bool = True,   # Default True. Set to False to disable reading Authorization Bearer header.
+        allow_cookies: bool = True,  # Default True. Set to False to disable reading access_token cookie.
     ):
         self.validation_service = validation_service
         self.login_service = login_service
         self.login_url = login_url
+        self.allow_header = allow_header
+        self.allow_cookies = allow_cookies
         if app is not None:
-            self.init_app(app, validation_service, login_service, login_url)
+            self.init_app(app, validation_service, login_service, login_url, allow_header, allow_cookies)
 
     def init_app(
         self,
@@ -43,6 +49,8 @@ class KaarmicAuth:
         validation_service: Optional[ITokenValidationService] = None,
         login_service: Optional[ILoginService] = None,
         login_url: str = "/login",
+        allow_header: bool = True,   # Default True. Set to False to disable reading Authorization Bearer header.
+        allow_cookies: bool = True,  # Default True. Set to False to disable reading access_token cookie.
     ):
         if validation_service:
             self.validation_service = validation_service
@@ -50,6 +58,8 @@ class KaarmicAuth:
             self.login_service = login_service
         if login_url:
             self.login_url = login_url
+        self.allow_header = allow_header
+        self.allow_cookies = allow_cookies
 
         app.extensions["kaarmic_auth"] = self
 
@@ -58,11 +68,16 @@ class KaarmicAuth:
             g.auth_context = None
             token = None
 
-            auth_header = request.headers.get("Authorization", "")
-            if auth_header.startswith("Bearer "):
-                token = auth_header[7:].strip()
-            elif "access_token" in request.cookies:
-                token = request.cookies.get("access_token")
+            # 1. Extract from Authorization Bearer header if enabled (default: True)
+            if self.allow_header:
+                auth_header = request.headers.get("Authorization", "")
+                if auth_header.startswith("Bearer "):
+                    token = auth_header[7:].strip()
+
+            # 2. Extract from access_token cookie if enabled and header was not provided (default: True)
+            if not token and self.allow_cookies:
+                if "access_token" in request.cookies:
+                    token = request.cookies.get("access_token")
 
             if token and self.validation_service:
                 res = self.validation_service.validate_access_token(token)
