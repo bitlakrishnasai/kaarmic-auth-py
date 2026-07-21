@@ -32,13 +32,21 @@ class KaarmicAuthMiddleware:
     def __call__(self, request):
         validation_service = getattr(settings, "KAARMIC_AUTH_VALIDATION_SERVICE", None)
         login_service = getattr(settings, "KAARMIC_AUTH_LOGIN_SERVICE", None)
+        # Transport toggles (Both default to True out of the box. Set setting to False to disable that check.)
+        allow_header = getattr(settings, "KAARMIC_AUTH_ALLOW_HEADER", True)   # Default True. Set False in settings to disable Bearer header check
+        allow_cookies = getattr(settings, "KAARMIC_AUTH_ALLOW_COOKIES", True)  # Default True. Set False in settings to disable access_token cookie check
 
         token = None
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:].strip()
-        elif "access_token" in request.COOKIES:
-            token = request.COOKIES.get("access_token")
+        # 1. Extract from Authorization Bearer header if enabled (default: True)
+        if allow_header:
+            auth_header = request.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                token = auth_header[7:].strip()
+
+        # 2. Extract from access_token cookie if enabled and header was not provided (default: True)
+        if not token and allow_cookies:
+            if "access_token" in request.COOKIES:
+                token = request.COOKIES.get("access_token")
 
         request.auth_context = None
         if token and validation_service:
