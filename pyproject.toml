@@ -4,10 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kaarmic-auth-python"
-version = "1.0.0"
+version = "1.1.0"
 description = "Official Python implementation of Kaarmic.Auth authentication library."
 readme = "README.md"
 license = {file = "LICENSE"}
+keywords = [
+    "authentication", "session-management", "jwt", "oauth2", 
+    "security", "flask-auth", "django-auth", "token-revocation", 
+    "reuse-attack-detection", "zero-plaintext"
+]
 requires-python = ">=3.9"
 dependencies = [
     "Flask>=3.0.0",
