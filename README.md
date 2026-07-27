@@ -1,6 +1,74 @@
 # Kaarmic.Auth Python (`kaarmic-auth`)
 
-Official Python implementation of the `Kaarmic.Auth` authentication and session management library for Flask applications.
+Official Python implementation of the `Kaarmic.Auth` authentication and session management library for Flask and Django applications.
+
+📖 **Complete Architecture & Security Guide:** For an in-depth technical breakdown of security invariants, storage benchmarks, and transport toggles, see **[FEATURES.md](FEATURES.md)**.
+
+---
+
+## Why Kaarmic.Auth? (Features & Benefits vs. JWT, OAuth & OAuth2)
+
+`Kaarmic.Auth` is designed to solve critical security gaps, operational state limitations, and architectural friction inherent to stateless **JWTs** and complex protocol frameworks like **OAuth / OAuth 2.0**.
+
+> [!NOTE]
+> **Authentication vs. Authorization Scope**:
+> `Kaarmic.Auth` focuses strictly on **Authentication & Session Lifecycle Management** (verifying user identity, token issuance, session index tracking, token rotation, and instant revocation). It does **not** currently provide built-in **Authorization** policies or Role-Based Access Control (RBAC/ABAC) enforcement. While `AuthenticationContext` passes through `scopes` and custom `metadata` for your application to inspect, access control enforcement remains the responsibility of your application codebase.
+
+---
+
+### 📊 Quick Comparison Matrix
+
+| Feature / Dimension | OAuth | JWT | OAuth 2.0 | Kaarmic.Auth |
+| :--- | :--- | :--- | :--- | :--- |
+| **Primary Focus** | 3rd-party delegation | Token data format | 3rd-party authorization flows | **1st-party app auth & session management** |
+| **Built-in Authorization Enforcement** | ⚠️ Partial (Scopes) | ⚠️ Claims payload | ⚠️ Delegated scopes | ❌ **Authentication only** (Scope/Metadata passthrough) |
+| **State Model** | Stateless / Opaque | Stateless | Stateless / Delegated | **Stateful (Indexed)** |
+| **Auth Time Complexity** | O(n) (Introspection DB lookup) | O(n) (Crypto signature verification) | O(n) (Introspection / UserInfo) | **O(1)** (Fast Hash Lookup) |
+| **Single Session Revocation** | ❌ Unsupported | ❌ No (requires complex blacklist) | ⚠️ Partial / Store dependent | ✅ **Instant (O(1) Hash Revocation)** |
+| **Multi-Session Revocation** | ❌ No session state | ❌ No session state | ❌ No session state | ✅ **Instant (UserSessionIndex kill all)** |
+| **Data At Rest Security** | Plaintext tokens in DB | Plaintext payload (base64 JSON) | Opaque/signed tokens in DB | ✅ **Zero-Plaintext Invariant (SHA-256 hashes only)** |
+| **Reuse Attack Detection** | ❌ No lineage tracking | ❌ No lineage tracking | ⚠️ Optional / standard-dependent | ✅ **Automatic rotation lineage & instant auto-kill** |
+| **Concurrent Rotation Safety** | ❌ Prone to races | ❌ Prone to races | ❌ Prone to refresh race conditions | ✅ **Optimistic concurrency lock-free rotation (`try_rotate`)** |
+| **Multi-Device / IP & UA Tracking** | ❌ No device state | ❌ No device state | ❌ No device state | ✅ **Built-in `UserSessionIndex` per user** |
+
+---
+
+### 💡 Key Features & Architectural Benefits
+
+#### 1. Zero-Plaintext Invariant (Database Leak Protection)
+**The Problem with JWT & OAuth:** Standard JWT payloads are unencrypted base64 JSON strings readable by anyone possessing the token or reading server logs. Opaque OAuth tokens stored in plaintext DBs leave active credentials exposed if a database backup or replica is breached.
+
+**Kaarmic.Auth Advantage:** Enforces a strict zero-plaintext storage invariant. Plaintext tokens exist **only in transit** (client cookies/headers). Data stores (memory, Redis, MongoDB) contain **only SHA-256 token hashes**. If your database is compromised, an attacker gains zero usable tokens.
+
+#### 2. Automatic Reuse Attack Detection & Immediate Global Revocation
+**The Problem with JWT & OAuth2:** Standard stateless JWTs cannot be revoked prior to their expiration without introducing centralized revocation lists (destroying statelessness). OAuth2 refresh token rotation is often vulnerable to replay attacks if stolen refresh tokens are reused.
+
+**Kaarmic.Auth Advantage:** Tracks refresh token rotation lineage (`version` and `replaced_by_token_hash`). If an attacker attempts to reuse an old, rotated refresh token, Kaarmic.Auth immediately detects a **Reuse Attack**, invalidates the token chain, and **instantly revokes ALL active sessions** for that user across all devices.
+
+#### 3. Active Session Indexing & Multi-Device Control
+**The Problem with JWT:** Pure JWT auth lacks server-side session index awareness. You cannot list a user's logged-in devices, monitor client IP/User-Agent metadata, or perform a "log out all other devices" action.
+
+**Kaarmic.Auth Advantage:** Maintains a lightweight `UserSessionIndex` per user (`session_id`, `access_token_hash`, `refresh_token_hash`, `client_ip`, `user_agent`, `last_activity_utc`). Provides out-of-the-box support for multi-device management, granular session termination, and mandatory session resets on password changes.
+
+#### 4. Optimistic Concurrency & Race-Condition Safe Token Rotation
+**The Problem with OAuth2:** Concurrent client requests (e.g., parallel web fetches on page load) during a refresh token rotation often trigger race conditions where one request invalidates the refresh token while another request is in flight, resulting in unexpected user logouts.
+
+**Kaarmic.Auth Advantage:** Employs optimistic concurrency control (`try_rotate`) during token rotation, ensuring seamless lock-free token swaps without race conditions or unexpected session terminations under high concurrency.
+
+#### 5. Atomic Compensation Rollback Pattern
+**The Problem with Custom Token Handlers:** When writing tokens across multiple storage layers (e.g., fast in-memory access store + persistent Mongo refresh store + session index store), unhandled store failures can leave orphaned or dangling tokens.
+
+**Kaarmic.Auth Advantage:** Executes atomic compensation rollbacks. If any downstream store fails during token issuance or refresh, all newly stored tokens in memory or database are cleaned up immediately, maintaining store consistency.
+
+#### 6. Dual Transport & Zero DB Lookup Overhead per Request
+**The Problem with OAuth Introspection / Userinfo:** Validating OAuth tokens often requires network calls to token introspection endpoints (RFC 7662) or querying the user DB on every HTTP request.
+
+**Kaarmic.Auth Advantage:** Validates access tokens via an O(1) fast hash lookup and hydrates a rich `AuthenticationContext` (`user_id`, `tenant_id`, `client_id`, `scopes`, and custom `metadata`). Provides full request context on every endpoint without making user database queries. Supports both HttpOnly `SameSite` cookies and `Authorization: Bearer` headers out of the box (both enabled by default, with flags like `allow_cookies=False` or `allow_header=False` to turn off unused channels for security hardening and extra CPU instruction savings at scale).
+
+#### 7. 1st-Party Application Simplicity vs. OAuth2 Protocol Complexity
+**The Problem with OAuth / OAuth2:** OAuth 2.0 is an authorization framework built for 3rd-party delegation (redirect URIs, grant types, authorization codes, PKCE). Using OAuth2 solely for internal user authentication introduces unnecessary latency, architectural overhead, and high maintenance cost.
+
+**Kaarmic.Auth Advantage:** Built specifically for first-party application authentication. Gives you enterprise-grade session security and lifecycle management in Flask and Django apps with a simple, drop-in Python library.
 
 ---
 
@@ -41,9 +109,17 @@ user = db.users.find_one({"_id": ObjectId(uid)})
 
 ---
 
-**3. Token is read from cookie OR `Authorization: Bearer <token>` header**
+**3. Token is read from cookie OR `Authorization: Bearer <token>` header (Configurable)**
 
-The library checks both automatically. Cookie-based (browser sessions) and header-based (API clients / mobile) both work out of the box. You do not need to manually extract or pass the token anywhere — `current_context()` / `current_user()` will be populated on every authenticated request regardless of how the token was sent.
+By default, the library checks both automatically (`Bearer` header first, `access_token` cookie fallback).
+
+**How to turn off one transport if desired:**
+- **Flask:** Pass `allow_cookies=False` or `allow_header=False` when initializing `KaarmicAuth`:
+  ```python
+  # Header-only (disable cookie reading)
+  kaarmic_auth = KaarmicAuth(app, validation_service, login_service, allow_cookies=False)
+  ```
+- **Django:** Set `KAARMIC_AUTH_ALLOW_COOKIES = False` or `KAARMIC_AUTH_ALLOW_HEADER = False` in your `settings.py`.
 
 ---
 
